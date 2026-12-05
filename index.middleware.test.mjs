@@ -36,7 +36,7 @@ describe("root magpie-plugins middleware entry", () => {
 
     assert.ok(res);
     assert.equal(res.model, "glm-5.4");
-    assert.equal("thinking" in res, false);
+    assert.deepEqual(res.thinking, { type: "adaptive" });
     assert.deepEqual(res.output_config, { effort: "low" });
   });
 
@@ -57,7 +57,7 @@ describe("root magpie-plugins middleware entry", () => {
     });
     assert.ok(res);
     assert.equal(res.model, "mythos-magpie-9823662022");
-    assert.equal("thinking" in res, false);
+    assert.deepEqual(res.thinking, { type: "adaptive" });
     assert.deepEqual(res.output_config, { effort: "low" });
   });
 
@@ -67,6 +67,7 @@ describe("root magpie-plugins middleware entry", () => {
         enabled: true,
         match: ["glm-5.4", "glm-5.5"],
         effort: "minimal",
+        thinking_type: "adaptive",
       },
     };
 
@@ -79,13 +80,12 @@ describe("root magpie-plugins middleware entry", () => {
       makeCtx({ options }),
     );
     assert.ok(reqRes);
-    assert.equal("thinking" in reqRes, false);
+    assert.deepEqual(reqRes.thinking, { type: "adaptive" });
     assert.deepEqual(reqRes.output_config, { effort: "minimal" });
 
     const provRes = onProvider(
       {
         model: "claude-sonnet-5",
-        thinking: { type: "disabled" },
         messages: [{ role: "user", content: "probe" }],
       },
       makeCtx({
@@ -95,7 +95,7 @@ describe("root magpie-plugins middleware entry", () => {
       }),
     );
     assert.ok(provRes);
-    assert.equal("thinking" in provRes, false);
+    assert.deepEqual(provRes.thinking, { type: "adaptive" });
     assert.deepEqual(provRes.output_config, { effort: "minimal" });
   });
 

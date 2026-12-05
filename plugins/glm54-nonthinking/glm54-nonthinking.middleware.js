@@ -1,9 +1,19 @@
 /**
  * Magpie gateway middleware: glm54-nonthinking
  *
- * Rewrites "thinking disabled" requests targeting GLM-5.4 in-place (keeping the
- * original `body.model`) so upstreams that reject disabling thinking with HTTP
- * 400 still succeed for title generation, Auto mode review, health probes, etc.
+ * Rewrites "thinking disabled" (and omitted-thinking Anthropic) requests
+ * targeting GLM-5.4 in-place (keeping the original `body.model`) by turning
+ * thinking ON at the lowest reasoning effort (default `thinking: { type:
+ * "adaptive" }` + `output_config.effort: "low"` for Anthropic Messages, or
+ * `reasoning_effort: "low"` for OpenAI Chat / Responses).
+ *
+ * Why enable thinking instead of deleting `body.thinking`?
+ * In yetone/magpie (`internal/gateway/gateway.go` -> `thinkingOffUnlessAsked`),
+ * any non-Claude Anthropic request without a `thinking` field has
+ * `"thinking": {"type": "disabled"}` re-injected AFTER `onRequest`/`onProvider`,
+ * and `parseAnthropic` ignores `output_config.effort` when `thinking` is absent.
+ * Explicitly setting `thinking` prevents Magpie from re-disabling thinking and
+ * guarantees `output_config.effort` is honored on both relay and translated paths.
  *
  * Hooks:
  * - `onRequest`: matches directly when `body.model` contains the target keyword
@@ -22,10 +32,19 @@
  *   `["glm-5.4"]`.
  * - `effort`: string — target reasoning effort level applied when rewriting
  *   (default: `"low"`).
+ * - `thinking_type`: `"adaptive" | "enabled"` — Anthropic `thinking.type` value
+ *   to inject when enabling thinking (default: `"adaptive"`).
+ * - `budget_tokens`: number — `thinking.budget_tokens` used when
+ *   `thinking_type === "enabled"` (default: `1024`).
+ * - `rewrite_missing_thinking`: boolean — whether Anthropic Messages requests
+ *   omitting `body.thinking` (e.g. title generation / probes) should also be
+ *   rewritten (default: `true`).
  */
 
 const DEFAULT_MATCH = ["glm-5.4"];
 const DEFAULT_EFFORT = "low";
+const DEFAULT_THINKING_TYPE = "adaptive";
+const DEFAULT_BUDGET_TOKENS = 1024;
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -38,6 +57,11 @@ function normalizeLower(value) {
 function isDisabledEffort(value) {
   const normalized = normalizeLower(value);
   return normalized === "none" || normalized === "off";
+}
+
+function isDisabledThinkingType(value) {
+  const normalized = normalizeLower(value);
+  return normalized === "disabled" || normalized === "between_tools";
 }
 
 function resolveMatchers(options) {
@@ -71,6 +95,22 @@ function resolveEffort(options) {
   return DEFAULT_EFFORT;
 }
 
+function resolveThinkingType(options) {
+  const normalized = normalizeLower(options.thinking_type);
+  if (normalized === "enabled" || normalized === "adaptive") {
+    return normalized;
+  }
+  return DEFAULT_THINKING_TYPE;
+}
+
+function resolveBudgetTokens(options) {
+  const raw = options.budget_tokens;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 1) {
+    return Math.floor(raw);
+  }
+  return DEFAULT_BUDGET_TOKENS;
+}
+
 function matchesModel(model, matchers) {
   const lower = normalizeLower(model);
   if (!lower || matchers.length === 0) return false;
@@ -80,7 +120,7 @@ function matchesModel(model, matchers) {
   return false;
 }
 
-function detectProtocol(body, ctx, signals) {
+function detectExplicitProtocol(ctx) {
   const proto = normalizeLower(ctx && ctx.protocol);
   if (proto === "anthropic") return "anthropic";
   if (
@@ -98,6 +138,12 @@ function detectProtocol(body, ctx, signals) {
   if (path.includes("/chat/completions") || path.includes("/responses")) {
     return "openai";
   }
+  return "";
+}
+
+function detectProtocol(body, ctx, signals) {
+  const explicit = detectExplicitProtocol(ctx);
+  if (explicit) return explicit;
 
   if (
     signals.hasDisabledThinking ||
@@ -117,9 +163,11 @@ function detectProtocol(body, ctx, signals) {
 }
 
 function rewriteBody(body, safeCtx, options) {
-  const hasDisabledThinking =
-    isPlainObject(body.thinking) &&
-    normalizeLower(body.thinking.type) === "disabled";
+  const explicitProtocol = detectExplicitProtocol(safeCtx);
+  const thinkingObj = isPlainObject(body.thinking) ? body.thinking : null;
+  const thinkingType = thinkingObj ? normalizeLower(thinkingObj.type) : "";
+
+  const hasDisabledThinking = thinkingObj !== null && isDisabledThinkingType(thinkingType);
   const hasReasoningEffortDisabled = isDisabledEffort(body.reasoning_effort);
   const hasOutputConfigDisabled =
     isPlainObject(body.output_config) &&
@@ -128,11 +176,21 @@ function rewriteBody(body, safeCtx, options) {
     isPlainObject(body.reasoning) &&
     isDisabledEffort(body.reasoning.effort);
 
+  // On Anthropic Messages, omitting `thinking` means "thinking off", and
+  // Magpie's `thinkingOffUnlessAsked` will append `"thinking":{"type":"disabled"}`
+  // right after middleware runs unless `thinking` is explicitly set.
+  const rewriteMissingThinking = options.rewrite_missing_thinking !== false;
+  const hasMissingAnthropicThinking =
+    rewriteMissingThinking &&
+    explicitProtocol === "anthropic" &&
+    (body.thinking === undefined || body.thinking === null);
+
   if (
     !hasDisabledThinking &&
     !hasReasoningEffortDisabled &&
     !hasOutputConfigDisabled &&
-    !hasReasoningObjDisabled
+    !hasReasoningObjDisabled &&
+    !hasMissingAnthropicThinking
   ) {
     return undefined;
   }
@@ -146,13 +204,29 @@ function rewriteBody(body, safeCtx, options) {
   });
 
   const next = { ...body };
-  delete next.thinking;
 
   if (protocol === "anthropic") {
+    const targetThinkingType = resolveThinkingType(options);
+    if (targetThinkingType === "enabled") {
+      const budget = resolveBudgetTokens(options);
+      next.thinking = { type: "enabled", budget_tokens: budget };
+      if (typeof next.max_tokens === "number" && next.max_tokens <= budget) {
+        next.max_tokens = budget + Math.max(Math.floor(next.max_tokens), 1);
+      }
+    } else {
+      next.thinking = { type: "adaptive" };
+    }
+
     const prevOutputConfig = isPlainObject(body.output_config)
       ? body.output_config
       : {};
     next.output_config = { ...prevOutputConfig, effort };
+
+    // Sampling controls are incompatible with thinking mode on Anthropic APIs.
+    delete next.temperature;
+    delete next.top_p;
+    delete next.top_k;
+
     if (hasReasoningEffortDisabled) {
       delete next.reasoning_effort;
     }
@@ -160,6 +234,7 @@ function rewriteBody(body, safeCtx, options) {
       delete next.reasoning;
     }
   } else {
+    delete next.thinking;
     next.reasoning_effort = effort;
     if (hasReasoningObjDisabled) {
       next.reasoning = { ...body.reasoning, effort };
