@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import rootMiddleware, { onRequest } from "./index.middleware.js";
+import rootMiddleware, { onProvider, onRequest } from "./index.middleware.js";
 
 function makeCtx(overrides = {}) {
   return {
@@ -16,9 +16,11 @@ function makeCtx(overrides = {}) {
 }
 
 describe("root magpie-plugins middleware entry", () => {
-  it("exports onRequest as both named and default export", () => {
+  it("exports onRequest and onProvider as both named and default exports", () => {
     assert.equal(typeof onRequest, "function");
+    assert.equal(typeof onProvider, "function");
     assert.equal(rootMiddleware.onRequest, onRequest);
+    assert.equal(rootMiddleware.onProvider, onProvider);
   });
 
   it("runs glm54-nonthinking with default options when installed directly from repo root", () => {
@@ -38,27 +40,63 @@ describe("root magpie-plugins middleware entry", () => {
     assert.deepEqual(res.output_config, { effort: "low" });
   });
 
-  it("supports scoped per-plugin options under ctx.options['glm54-nonthinking']", () => {
-    const res = onRequest(
+  it("handles mapped aliases (mythos-magpie-* / claude-sonnet-5) via root onProvider", () => {
+    const body = {
+      model: "mythos-magpie-9823662022",
+      max_tokens: 256,
+      thinking: { type: "disabled" },
+      messages: [{ role: "user", content: "Title?" }],
+    };
+    const ctx = makeCtx({ model: body.model });
+
+    assert.equal(onRequest(body, ctx), undefined);
+
+    const res = onProvider(body, {
+      ...ctx,
+      provider: { id: "zhipu", name: "Zhipu", model: "glm-5.4" },
+    });
+    assert.ok(res);
+    assert.equal(res.model, "mythos-magpie-9823662022");
+    assert.equal("thinking" in res, false);
+    assert.deepEqual(res.output_config, { effort: "low" });
+  });
+
+  it("supports scoped per-plugin options in both onRequest and onProvider", () => {
+    const options = {
+      "glm54-nonthinking": {
+        enabled: true,
+        match: ["glm-5.4", "glm-5.5"],
+        effort: "minimal",
+      },
+    };
+
+    const reqRes = onRequest(
       {
         model: "zai/glm-5.5",
         thinking: { type: "disabled" },
         messages: [{ role: "user", content: "probe" }],
       },
+      makeCtx({ options }),
+    );
+    assert.ok(reqRes);
+    assert.equal("thinking" in reqRes, false);
+    assert.deepEqual(reqRes.output_config, { effort: "minimal" });
+
+    const provRes = onProvider(
+      {
+        model: "claude-sonnet-5",
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "probe" }],
+      },
       makeCtx({
-        options: {
-          "glm54-nonthinking": {
-            enabled: true,
-            match: ["glm-5.4", "glm-5.5"],
-            effort: "minimal",
-          },
-        },
+        model: "claude-sonnet-5",
+        options,
+        provider: { id: "zai", name: "ZAI", model: "glm-5.5" },
       }),
     );
-
-    assert.ok(res);
-    assert.equal("thinking" in res, false);
-    assert.deepEqual(res.output_config, { effort: "minimal" });
+    assert.ok(provRes);
+    assert.equal("thinking" in provRes, false);
+    assert.deepEqual(provRes.output_config, { effort: "minimal" });
   });
 
   it("supports flat top-level options shorthand", () => {
@@ -94,6 +132,16 @@ describe("root magpie-plugins middleware entry", () => {
       onRequest(body, makeCtx({ options: { "glm54-nonthinking": false } })),
       undefined,
     );
+    assert.equal(
+      onProvider(
+        { model: "claude-sonnet-5", thinking: { type: "disabled" } },
+        makeCtx({
+          options: { "glm54-nonthinking": { enabled: false } },
+          provider: { id: "zhipu", model: "glm-5.4" },
+        }),
+      ),
+      undefined,
+    );
   });
 
   it("returns undefined on untouched or malformed payloads", () => {
@@ -101,7 +149,15 @@ describe("root magpie-plugins middleware entry", () => {
       onRequest({ model: "claude-sonnet-4-6", thinking: { type: "disabled" } }, makeCtx()),
       undefined,
     );
+    assert.equal(
+      onProvider(
+        { model: "claude-sonnet-5", thinking: { type: "disabled" } },
+        makeCtx({ provider: { id: "anthropic", model: "claude-sonnet-4-6" } }),
+      ),
+      undefined,
+    );
     assert.equal(onRequest(null, makeCtx()), undefined);
     assert.equal(onRequest([], makeCtx()), undefined);
+    assert.equal(onProvider(null, makeCtx({ provider: { model: "glm-5.4" } })), undefined);
   });
 });
