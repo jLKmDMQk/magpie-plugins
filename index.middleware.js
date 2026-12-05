@@ -16,12 +16,16 @@
  *    `{ "match": ["glm-5.4"], "effort": "minimal" }`
  */
 
-import { onRequest as glm54Nonthinking } from "./plugins/glm54-nonthinking/glm54-nonthinking.middleware.js";
+import {
+  onRequest as glm54NonthinkingRequest,
+  onProvider as glm54NonthinkingProvider,
+} from "./plugins/glm54-nonthinking/glm54-nonthinking.middleware.js";
 
 const PLUGINS = [
   {
     name: "glm54-nonthinking",
-    onRequest: glm54Nonthinking,
+    onRequest: glm54NonthinkingRequest,
+    onProvider: glm54NonthinkingProvider,
   },
 ];
 
@@ -42,7 +46,7 @@ function resolvePluginOptions(rootOptions, pluginName) {
   return rootOptions;
 }
 
-export function onRequest(body, ctx) {
+function runHook(hookName, body, ctx) {
   try {
     if (!isPlainObject(body)) return undefined;
 
@@ -54,6 +58,9 @@ export function onRequest(body, ctx) {
 
     for (let i = 0; i < PLUGINS.length; i++) {
       const plugin = PLUGINS[i];
+      const fn = plugin[hookName];
+      if (typeof fn !== "function") continue;
+
       const pluginOptions = resolvePluginOptions(rootOptions, plugin.name);
       if (pluginOptions === null) continue;
 
@@ -63,7 +70,7 @@ export function onRequest(body, ctx) {
           : { ...safeCtx, options: pluginOptions };
 
       try {
-        const next = plugin.onRequest(current, pluginCtx);
+        const next = fn(current, pluginCtx);
         if (isPlainObject(next)) {
           current = next;
           changed = true;
@@ -79,4 +86,12 @@ export function onRequest(body, ctx) {
   }
 }
 
-export default { onRequest };
+export function onRequest(body, ctx) {
+  return runHook("onRequest", body, ctx);
+}
+
+export function onProvider(body, ctx) {
+  return runHook("onProvider", body, ctx);
+}
+
+export default { onRequest, onProvider };

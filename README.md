@@ -29,7 +29,7 @@ magpie-plugins/
 
 | 插件 | 类型 | 说明 | 文档 |
 | --- | --- | --- | --- |
-| `glm54-nonthinking` | Gateway Middleware (`onRequest`) | 解决 Claude Desktop Code / Claude Code 调用 GLM-5.4 时，关闭思考类请求（标题生成、Auto mode 审查、探活等）被上游拒收报 400 的问题：保留原模型，就地移除 `thinking` 并将推理强度降为最低（默认 `low`） | [plugins/glm54-nonthinking/README.md](plugins/glm54-nonthinking/README.md) |
+| `glm54-nonthinking` | Gateway Middleware (`onRequest`, `onProvider`) | 解决 Claude Desktop Code / Claude Code 调用 GLM-5.4 时，关闭思考类请求（标题生成、Auto mode 审查、探活等）被上游拒收报 400 的问题：同时兼容直连模型名与经 Magpie 别名/路由组映射后的上游 `glm-5.4`（如 `mythos-magpie-*`、`claude-sonnet-*`），保留原模型，就地移除 `thinking` 并将推理强度降为最低（默认 `low`） | [plugins/glm54-nonthinking/README.md](plugins/glm54-nonthinking/README.md) |
 
 ## 快速开始（安装与验证 `glm54-nonthinking`）
 

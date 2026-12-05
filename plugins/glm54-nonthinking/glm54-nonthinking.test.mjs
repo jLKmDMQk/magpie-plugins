@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import middleware, { onRequest } from "./glm54-nonthinking.middleware.js";
+import middleware, {
+  onProvider,
+  onRequest,
+} from "./glm54-nonthinking.middleware.js";
 
 function makeCtx(overrides = {}) {
   return {
@@ -17,9 +20,11 @@ function makeCtx(overrides = {}) {
 }
 
 describe("glm54-nonthinking middleware", () => {
-  it("exports onRequest as both named and default export", () => {
+  it("exports onRequest and onProvider as both named and default exports", () => {
     assert.equal(typeof onRequest, "function");
+    assert.equal(typeof onProvider, "function");
     assert.equal(middleware.onRequest, onRequest);
+    assert.equal(middleware.onProvider, onProvider);
   });
 
   describe("Anthropic Messages protocol rewrites", () => {
@@ -418,6 +423,148 @@ describe("glm54-nonthinking middleware", () => {
         },
       });
       assert.equal(onRequest(valid, explodingCtx), undefined);
+    });
+  });
+
+  describe("onProvider mapped/aliased upstream routing", () => {
+    it("rewrites Claude Desktop alias (mythos-magpie-*) when upstream ctx.provider.model is glm-5.4", () => {
+      const body = {
+        model: "mythos-magpie-9823662022",
+        max_tokens: 1024,
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "Generate a short title" }],
+      };
+      const ctx = makeCtx({
+        protocol: "anthropic",
+        model: "mythos-magpie-9823662022",
+      });
+
+      // onRequest passes through because body.model is an alias
+      assert.equal(onRequest(body, ctx), undefined);
+
+      // onProvider matches upstream provider.model and rewrites in-place
+      const result = onProvider(body, {
+        ...ctx,
+        provider: {
+          id: "zhipu",
+          name: "Zhipu",
+          model: "glm-5.4",
+        },
+      });
+
+      assert.ok(result);
+      assert.equal(result.model, "mythos-magpie-9823662022");
+      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.output_config, { effort: "low" });
+    });
+
+    it("rewrites mapped claude-sonnet-5 only on GLM-5.4 tries and leaves fallback Claude tries untouched", () => {
+      const body = {
+        model: "claude-sonnet-5",
+        max_tokens: 512,
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "Auto mode check" }],
+      };
+      const ctx = makeCtx({
+        protocol: "anthropic",
+        model: "claude-sonnet-5",
+      });
+
+      assert.equal(onRequest(body, ctx), undefined);
+
+      // Try 1: GLM-5.4 provider A -> rewritten
+      const try1 = onProvider(body, {
+        ...ctx,
+        provider: { id: "zai-a", name: "ZAI A", model: "GLM-5.4" },
+      });
+      assert.ok(try1);
+      assert.equal("thinking" in try1, false);
+      assert.deepEqual(try1.output_config, { effort: "low" });
+
+      // Try 2: GLM-5.4 provider B (failover starts from un-rewritten body) -> also rewritten!
+      const try2 = onProvider(body, {
+        ...ctx,
+        provider: { id: "zai-b", name: "ZAI B", model: "glm-5.4-plus" },
+      });
+      assert.ok(try2);
+      assert.equal("thinking" in try2, false);
+      assert.deepEqual(try2.output_config, { effort: "low" });
+
+      // Try 3: Fallback to Claude provider -> untouched (returns undefined)
+      const try3 = onProvider(body, {
+        ...ctx,
+        provider: { id: "anthropic", name: "Anthropic", model: "claude-sonnet-4-6" },
+      });
+      assert.equal(try3, undefined);
+    });
+
+    it("matches provider-qualified id/model in options.match and respects custom options.effort", () => {
+      const body = {
+        model: "claude-sonnet-5",
+        reasoning_effort: "none",
+        messages: [{ role: "user", content: "ping" }],
+      };
+      const ctx = makeCtx({
+        protocol: "chat",
+        path: "/v1/chat/completions",
+        model: "claude-sonnet-5",
+        options: { match: "zhipu/glm-5.4", effort: "minimal" },
+      });
+
+      const matched = onProvider(body, {
+        ...ctx,
+        provider: { id: "zhipu", name: "Zhipu", model: "glm-5.4" },
+      });
+      assert.ok(matched);
+      assert.equal(matched.reasoning_effort, "minimal");
+
+      const otherProvider = onProvider(body, {
+        ...ctx,
+        provider: { id: "other", name: "Other", model: "glm-5.4" },
+      });
+      assert.equal(otherProvider, undefined);
+    });
+
+    it("skips onProvider if onRequest already rewrote the request", () => {
+      const body = {
+        model: "glm-5.4",
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "probe" }],
+      };
+      const ctx = makeCtx({ protocol: "anthropic", model: "glm-5.4" });
+
+      const afterReq = onRequest(body, ctx);
+      assert.ok(afterReq);
+      assert.equal(ctx.state.glm54NonthinkingRewritten, true);
+
+      const afterProv = onProvider(afterReq, {
+        ...ctx,
+        provider: { id: "zhipu", name: "Zhipu", model: "glm-5.4" },
+      });
+      assert.equal(afterProv, undefined);
+    });
+
+    it("passes through normal thinking requests and malformed provider contexts in onProvider", () => {
+      const normalThinking = {
+        model: "mythos-magpie-9823662022",
+        thinking: { type: "enabled", budget_tokens: 4096 },
+        messages: [{ role: "user", content: "Reason deeply" }],
+      };
+      assert.equal(
+        onProvider(normalThinking, {
+          ...makeCtx(),
+          provider: { id: "zhipu", name: "Zhipu", model: "glm-5.4" },
+        }),
+        undefined,
+      );
+
+      const disabledBody = {
+        model: "mythos-magpie-9823662022",
+        thinking: { type: "disabled" },
+      };
+      assert.equal(onProvider(disabledBody, makeCtx()), undefined);
+      assert.equal(onProvider(disabledBody, null), undefined);
+      assert.equal(onProvider(null, { ...makeCtx(), provider: { model: "glm-5.4" } }), undefined);
     });
   });
 });

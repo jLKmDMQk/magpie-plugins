@@ -10,11 +10,13 @@
 - Auto mode 审查
 - 连接探活 / 轻量辅助请求
 
-部分 GLM-5.4 上游接口不支持关闭思考，会直接返回 **HTTP 400**。本中间件在 `onRequest` 阶段**保留原 `body.model`、就地改写请求体**，在不切换模型的前提下将此类请求平滑降级为最低推理强度。
+部分 GLM-5.4 上游接口不支持关闭思考，会直接返回 **HTTP 400**。本中间件同时提供 `onRequest` 与 `onProvider` 两个 hook，**保留原 `body.model`、就地改写请求体**，无论是直连 `glm-5.4` 还是通过 Claude Desktop 兼容别名（如 `mythos-magpie-*`）或路由/模型映射（如 `claude-sonnet-*` 映射到上游 `glm-5.4`），都能在不切换模型的前提下平滑降级为最低推理强度。
 
 ## 工作原理
 
-1. **模型匹配**：默认对 `body.model`（忽略大小写）包含 `glm-5.4` 的请求生效；可通过 `options.match` 自定义关键词或模型列表。
+1. **双阶段模型匹配**（默认匹配包含 `glm-5.4`，忽略大小写；可通过 `options.match` 自定义关键词或模型列表）：
+   - `onRequest`：当客户端请求体中的 `body.model` 直接命中目标模型时立即改写；
+   - `onProvider`：当客户端发送的是别名或映射模型（例如 `mythos-magpie-9823662022`、`claude-sonnet-5` 或路由组名）时，待 Magpie 路由选定上游 provider 后，再根据 `ctx.provider.model`（及 `ctx.provider.id + "/" + ctx.provider.model`）按次匹配改写——只影响实际发往 GLM-5.4 的那次尝试，不影响同路由组中回退到 Claude 等其他模型的尝试。
 2. **识别“关闭思考”请求**（满足任一条件即命中）：
    - Anthropic 协议：`body.thinking && body.thinking.type === "disabled"`
    - OpenAI / 通用字段：`body.reasoning_effort === "none"` 或 `"off"`、`body.output_config?.effort === "none"`（以及 Responses API 的 `body.reasoning?.effort === "none"` / `"off"`）
