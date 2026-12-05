@@ -1,0 +1,111 @@
+# glm54-nonthinking
+
+面向 [yetone/magpie](https://github.com/yetone/magpie) 的零依赖网关中间件（运行于 Magpie 内置 Go JS 引擎 `moejs`，遵循 [Gateway Middleware 规范](https://github.com/yetone/magpie/blob/main/docs/subsystems/gateway-middleware.md)）。
+
+## 解决的问题
+
+当 Claude Desktop Code / Claude Code 通过 Magpie 本地网关（默认 `127.0.0.1:3425`）调用 **GLM-5.4** 时，客户端会在以下辅助请求中显式关闭思考（例如携带 `thinking: { "type": "disabled" }`、`reasoning_effort: "none"` / `"off"` 或 `output_config.effort: "none"`）：
+
+- 会话标题生成
+- Auto mode 审查
+- 连接探活 / 轻量辅助请求
+
+部分 GLM-5.4 上游接口不支持关闭思考，会直接返回 **HTTP 400**。本中间件在 `onRequest` 阶段**保留原 `body.model`、就地改写请求体**，在不切换模型的前提下将此类请求平滑降级为最低推理强度。
+
+## 工作原理
+
+1. **模型匹配**：默认对 `body.model`（忽略大小写）包含 `glm-5.4` 的请求生效；可通过 `options.match` 自定义关键词或模型列表。
+2. **识别“关闭思考”请求**（满足任一条件即命中）：
+   - Anthropic 协议：`body.thinking && body.thinking.type === "disabled"`
+   - OpenAI / 通用字段：`body.reasoning_effort === "none"` 或 `"off"`、`body.output_config?.effort === "none"`（以及 Responses API 的 `body.reasoning?.effort === "none"` / `"off"`）
+3. **就地改写策略**（保留原 `body.model`，不改流到其他模型）：
+   - 删除 `body.thinking` 字段，避免上游因 `thinking.type: "disabled"` 直接返回 400；
+   - 按协议设置最低推理强度（默认 `"low"`，可通过 `options.effort` 覆盖）：
+     - **Anthropic Messages**（`ctx.protocol === "anthropic"`）：设置 `body.output_config = { ...body.output_config, effort }`；
+     - **OpenAI Chat / Responses**（`ctx.protocol === "chat"` 或 `"responses"`）：设置 `body.reasoning_effort = effort`。
+4. **安全与性能**：
+   - 正常思考请求（如 `thinking.type` 为 `"enabled"` / `"adaptive"` 或未传关闭字段）及非目标模型请求一律返回 `undefined`，Magpie 直接原样透传原始字节，无额外序列化开销；
+   - 整体使用 `try/catch` 兜底，遇到空/非对象/异常 payload 时原样放行（fail-open），绝不阻塞正常流量；
+   - 纯标准 JS、零外部依赖、无 `main`/`exports`（纯 middleware-only，不启动 Bun plugin host），单次执行耗时微秒级，远低于 `moejs` 的 250ms 超时预算。
+
+## 本地安装
+
+拉取仓库后，在仓库根目录通过 `magpie plugin add` 安装插件目录（推荐，支持短名称配置 `options` 并自动提供 GUI 选项模板）：
+
+```bash
+git clone https://github.com/jLKmDMQk/magpie-plugins.git
+cd magpie-plugins
+
+magpie plugin add ./plugins/glm54-nonthinking
+magpie plugin list
+```
+
+> 也可以直接添加单个中间件文件：`magpie plugin add ./plugins/glm54-nonthinking/glm54-nonthinking.middleware.js`（此时后续 `magpie plugin options` 需使用 `glm54-nonthinking.middleware.js` 或完整路径作为插件名）。
+
+## 配置选项（`magpie plugin options`）
+
+插件通过 `ctx.options` 读取配置，支持以下字段：
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `match` | `string \| string[]` | `["glm-5.4"]` | 匹配 `body.model` 的关键词或模型列表（子串匹配，忽略大小写） |
+| `effort` | `string` | `"low"` | 命中后写入的最低推理强度（写入 `output_config.effort` 或 `reasoning_effort`） |
+
+覆盖默认 `match` 与 `effort` 示例：
+
+```bash
+# 使用单个关键词 + 自定义 effort
+magpie plugin options glm54-nonthinking '{"match":"glm-5","effort":"minimal"}'
+
+# 使用模型/关键词列表 + 自定义 effort
+magpie plugin options glm54-nonthinking '{"match":["glm-5.4","glm-5.5","zhipu/glm54"],"effort":"low"}'
+
+# 查看当前配置
+magpie plugin options glm54-nonthinking
+
+# 清除自定义配置，恢复插件默认值
+magpie plugin options glm54-nonthinking off
+```
+
+> 修改 `plugins.json` 或中间件文件后，Magpie 网关会在约 1 秒内自动热重载，无需重启网关。
+
+## 本地网关 `curl` 验证
+
+先确认 Magpie 本地网关中实际的 GLM-5.4 模型 ID（可选）：
+
+```bash
+curl -s "http://127.0.0.1:3425/v1/models?format=text" | grep -i glm
+```
+
+然后向 `http://127.0.0.1:3425/v1/messages` 发送一条带 `thinking: {"type": "disabled"}` 的 Anthropic Messages 请求（按需将 `model` 替换为你本地 Magpie 中的实际模型 ID，例如 `<provider>/glm-5.4`）：
+
+```bash
+curl -i http://127.0.0.1:3425/v1/messages \
+  -H "Content-Type: application/json" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "x-api-key: magpie-curl" \
+  -d '{
+    "model": "glm-5.4",
+    "max_tokens": 256,
+    "thinking": {
+      "type": "disabled"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "Reply with OK only."
+      }
+    ]
+  }'
+```
+
+预期结果：
+- 启用本插件前，上游不支持关闭思考时会返回 `HTTP 400`；
+- 启用本插件后，`thinking` 字段被移除并改写为 `output_config: { "effort": "low" }`，网关正常返回 `HTTP 200` 及模型回复；
+- 可在 Magpie 的 **Plugins** 页面或 `magpie plugin list` 中确认 `glm54-nonthinking` 已加载 `onRequest` hook 且无报错。
+
+## 运行测试
+
+```bash
+node --test ./plugins/glm54-nonthinking/glm54-nonthinking.test.mjs
+```

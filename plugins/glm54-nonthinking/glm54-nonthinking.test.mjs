@@ -1,0 +1,423 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import middleware, { onRequest } from "./glm54-nonthinking.middleware.js";
+
+function makeCtx(overrides = {}) {
+  return {
+    protocol: "anthropic",
+    model: "glm-5.4",
+    stream: false,
+    path: "/v1/messages",
+    agent: "claude-code",
+    options: {},
+    state: {},
+    reject() {},
+    ...overrides,
+  };
+}
+
+describe("glm54-nonthinking middleware", () => {
+  it("exports onRequest as both named and default export", () => {
+    assert.equal(typeof onRequest, "function");
+    assert.equal(middleware.onRequest, onRequest);
+  });
+
+  describe("Anthropic Messages protocol rewrites", () => {
+    it("deletes thinking and sets output_config.effort to 'low' when thinking.type is 'disabled'", () => {
+      const input = {
+        model: "glm-5.4",
+        max_tokens: 1024,
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "Generate a short title" }],
+      };
+      const snapshot = structuredClone(input);
+
+      const result = onRequest(input, makeCtx({ protocol: "anthropic" }));
+
+      assert.ok(result && typeof result === "object");
+      assert.equal(result.model, "glm-5.4");
+      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.output_config, { effort: "low" });
+      assert.equal(result.max_tokens, 1024);
+      assert.deepEqual(result.messages, input.messages);
+      assert.equal("reasoning_effort" in result, false);
+      // Original caller object is not mutated
+      assert.deepEqual(input, snapshot);
+    });
+
+    it("matches model names containing glm-5.4 case-insensitively and preserves existing output_config keys", () => {
+      const input = {
+        model: "zhipu/GLM-5.4-Plus",
+        max_tokens: 512,
+        thinking: { type: "disabled" },
+        output_config: {
+          effort: "none",
+          format: { type: "json_schema", schema: { type: "object" } },
+        },
+        messages: [{ role: "user", content: "Auto mode check" }],
+      };
+
+      const result = onRequest(input, makeCtx({ protocol: "anthropic", model: input.model }));
+
+      assert.ok(result);
+      assert.equal(result.model, "zhipu/GLM-5.4-Plus");
+      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.output_config, {
+        effort: "low",
+        format: { type: "json_schema", schema: { type: "object" } },
+      });
+    });
+
+    it("rewrites Anthropic request when only output_config.effort is 'none'", () => {
+      const input = {
+        model: "glm-5.4",
+        max_tokens: 256,
+        output_config: { effort: "none" },
+        messages: [{ role: "user", content: "ping" }],
+      };
+
+      const result = onRequest(input, makeCtx({ protocol: "anthropic" }));
+
+      assert.ok(result);
+      assert.equal(result.model, "glm-5.4");
+      assert.deepEqual(result.output_config, { effort: "low" });
+      assert.equal("thinking" in result, false);
+    });
+
+    it("falls back to Anthropic rewrite when ctx.protocol is omitted for thinking.type='disabled'", () => {
+      const input = {
+        model: "glm-5.4",
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "probe" }],
+      };
+
+      const result = onRequest(input, {});
+
+      assert.ok(result);
+      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.output_config, { effort: "low" });
+    });
+  });
+
+  describe("OpenAI Chat / Responses protocol rewrites", () => {
+    it("rewrites reasoning_effort 'none' to 'low' on OpenAI Chat protocol", () => {
+      const input = {
+        model: "glm-5.4",
+        messages: [{ role: "user", content: "Summarize title" }],
+        reasoning_effort: "none",
+      };
+
+      const result = onRequest(
+        input,
+        makeCtx({ protocol: "chat", path: "/v1/chat/completions" }),
+      );
+
+      assert.ok(result);
+      assert.equal(result.model, "glm-5.4");
+      assert.equal(result.reasoning_effort, "low");
+      assert.equal("output_config" in result, false);
+      assert.equal("thinking" in result, false);
+    });
+
+    it("rewrites reasoning_effort 'off' to 'low' on OpenAI Chat protocol", () => {
+      const input = {
+        model: "openai-compat/GLM-5.4",
+        messages: [{ role: "user", content: "Health probe" }],
+        reasoning_effort: "off",
+      };
+
+      const result = onRequest(
+        input,
+        makeCtx({ protocol: "chat", path: "/v1/chat/completions", model: input.model }),
+      );
+
+      assert.ok(result);
+      assert.equal(result.model, "openai-compat/GLM-5.4");
+      assert.equal(result.reasoning_effort, "low");
+      assert.equal("output_config" in result, false);
+    });
+
+    it("rewrites reasoning_effort 'none' and 'off' on OpenAI Responses protocol", () => {
+      for (const value of ["none", "off"]) {
+        const input = {
+          model: "glm-5.4",
+          input: "Check status",
+          reasoning_effort: value,
+        };
+
+        const result = onRequest(
+          input,
+          makeCtx({ protocol: "responses", path: "/v1/responses" }),
+        );
+
+        assert.ok(result);
+        assert.equal(result.model, "glm-5.4");
+        assert.equal(result.reasoning_effort, "low");
+        assert.equal("output_config" in result, false);
+      }
+    });
+
+    it("also rewrites OpenAI Responses nested reasoning.effort='none' while preserving sibling fields", () => {
+      const input = {
+        model: "glm-5.4",
+        input: "Check status",
+        reasoning: { effort: "none", summary: "auto" },
+      };
+
+      const result = onRequest(
+        input,
+        makeCtx({ protocol: "responses", path: "/v1/responses" }),
+      );
+
+      assert.ok(result);
+      assert.equal(result.reasoning_effort, "low");
+      assert.deepEqual(result.reasoning, { effort: "low", summary: "auto" });
+    });
+
+    it("deletes thinking and sets reasoning_effort on OpenAI request carrying thinking.type='disabled'", () => {
+      const input = {
+        model: "glm-5.4",
+        messages: [{ role: "user", content: "hi" }],
+        thinking: { type: "disabled" },
+      };
+
+      const result = onRequest(
+        input,
+        makeCtx({ protocol: "chat", path: "/v1/chat/completions" }),
+      );
+
+      assert.ok(result);
+      assert.equal("thinking" in result, false);
+      assert.equal(result.reasoning_effort, "low");
+      assert.equal("output_config" in result, false);
+    });
+
+    it("infers OpenAI protocol from reasoning_effort when ctx is omitted", () => {
+      const input = {
+        model: "glm-5.4",
+        messages: [{ role: "user", content: "hi" }],
+        reasoning_effort: "off",
+      };
+
+      const result = onRequest(input);
+
+      assert.ok(result);
+      assert.equal(result.reasoning_effort, "low");
+      assert.equal("output_config" in result, false);
+    });
+  });
+
+  describe("custom options.match and options.effort", () => {
+    it("supports custom string keyword in options.match and custom options.effort", () => {
+      const input = {
+        model: "zai/GLM-5.5-Preview",
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "title" }],
+      };
+
+      const result = onRequest(
+        input,
+        makeCtx({
+          protocol: "anthropic",
+          options: { match: "glm-5", effort: "minimal" },
+        }),
+      );
+
+      assert.ok(result);
+      assert.equal(result.model, "zai/GLM-5.5-Preview");
+      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.output_config, { effort: "minimal" });
+    });
+
+    it("supports custom array of models/keywords in options.match", () => {
+      const options = {
+        match: ["custom-glm", "zai/bigmodel"],
+        effort: "medium",
+      };
+
+      const matched = onRequest(
+        {
+          model: "zai/bigmodel-thinking",
+          reasoning_effort: "none",
+          messages: [{ role: "user", content: "hi" }],
+        },
+        makeCtx({ protocol: "chat", path: "/v1/chat/completions", options }),
+      );
+      assert.ok(matched);
+      assert.equal(matched.reasoning_effort, "medium");
+
+      // Default glm-5.4 is NOT matched when overridden by custom match list
+      const unmatched = onRequest(
+        {
+          model: "glm-5.4",
+          thinking: { type: "disabled" },
+          messages: [{ role: "user", content: "hi" }],
+        },
+        makeCtx({ protocol: "anthropic", options }),
+      );
+      assert.equal(unmatched, undefined);
+    });
+
+    it("matches nothing when options.match is an empty array", () => {
+      const result = onRequest(
+        { model: "glm-5.4", thinking: { type: "disabled" } },
+        makeCtx({ options: { match: [] } }),
+      );
+      assert.equal(result, undefined);
+    });
+
+    it("falls back safely to defaults when options.match or options.effort are blank strings", () => {
+      const result = onRequest(
+        { model: "glm-5.4", thinking: { type: "disabled" } },
+        makeCtx({ options: { match: "   ", effort: "  " } }),
+      );
+      assert.ok(result);
+      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.output_config, { effort: "low" });
+
+      // Blank match must NOT accidentally match unrelated models
+      const unrelated = onRequest(
+        { model: "claude-sonnet-4-6", thinking: { type: "disabled" } },
+        makeCtx({ options: { match: "   " } }),
+      );
+      assert.equal(unrelated, undefined);
+    });
+  });
+
+  describe("passthrough for normal thinking requests", () => {
+    it("passes through GLM-5.4 request with thinking.type === 'enabled'", () => {
+      const input = {
+        model: "glm-5.4",
+        max_tokens: 16000,
+        thinking: { type: "enabled", budget_tokens: 8000 },
+        messages: [{ role: "user", content: "Solve this problem" }],
+      };
+
+      const result = onRequest(input, makeCtx({ protocol: "anthropic" }));
+      assert.equal(result, undefined);
+    });
+
+    it("passes through GLM-5.4 request with thinking.type === 'adaptive'", () => {
+      const input = {
+        model: "glm-5.4",
+        thinking: { type: "adaptive" },
+        output_config: { effort: "high" },
+        messages: [{ role: "user", content: "Refactor module" }],
+      };
+
+      const result = onRequest(input, makeCtx({ protocol: "anthropic" }));
+      assert.equal(result, undefined);
+    });
+
+    it("passes through GLM-5.4 request without any disable-thinking field", () => {
+      const anthropicRes = onRequest(
+        {
+          model: "glm-5.4",
+          max_tokens: 1024,
+          messages: [{ role: "user", content: "Hello" }],
+        },
+        makeCtx({ protocol: "anthropic" }),
+      );
+      assert.equal(anthropicRes, undefined);
+
+      const chatRes = onRequest(
+        {
+          model: "glm-5.4",
+          reasoning_effort: "medium",
+          messages: [{ role: "user", content: "Hello" }],
+        },
+        makeCtx({ protocol: "chat", path: "/v1/chat/completions" }),
+      );
+      assert.equal(chatRes, undefined);
+    });
+  });
+
+  describe("passthrough for non-GLM-5.4 models", () => {
+    it("passes through non-target models even with thinking disabled or reasoning_effort none", () => {
+      const models = [
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5",
+        "gpt-5.4",
+        "glm-4.7",
+        "glm-5.3",
+      ];
+
+      for (const model of models) {
+        assert.equal(
+          onRequest(
+            { model, thinking: { type: "disabled" }, messages: [] },
+            makeCtx({ protocol: "anthropic", model }),
+          ),
+          undefined,
+          `Anthropic non-target model ${model} should pass through`,
+        );
+
+        assert.equal(
+          onRequest(
+            { model, reasoning_effort: "none", messages: [] },
+            makeCtx({ protocol: "chat", path: "/v1/chat/completions", model }),
+          ),
+          undefined,
+          `OpenAI non-target model ${model} should pass through`,
+        );
+      }
+    });
+  });
+
+  describe("fail-open safety for malformed, empty, or throwing payloads", () => {
+    it("safely returns undefined for non-object and empty payloads", () => {
+      const payloads = [
+        null,
+        undefined,
+        "",
+        "glm-5.4",
+        0,
+        42,
+        true,
+        [],
+        ["glm-5.4"],
+        {},
+        { thinking: { type: "disabled" } },
+        { model: "   ", thinking: { type: "disabled" } },
+        { model: null, thinking: { type: "disabled" } },
+        { model: 123, thinking: { type: "disabled" } },
+        { model: "glm-5.4", thinking: null },
+        { model: "glm-5.4", thinking: "disabled" },
+        { model: "glm-5.4", output_config: "none" },
+      ];
+
+      for (const payload of payloads) {
+        assert.doesNotThrow(() => {
+          const out = onRequest(payload, makeCtx());
+          assert.equal(out, undefined);
+        });
+      }
+    });
+
+    it("safely handles null/malformed ctx and throwing property getters", () => {
+      const valid = { model: "glm-5.4", thinking: { type: "disabled" } };
+      const resNullCtx = onRequest(valid, null);
+      assert.ok(resNullCtx);
+      assert.equal("thinking" in resNullCtx, false);
+      assert.deepEqual(resNullCtx.output_config, { effort: "low" });
+
+      const explodingBody = {};
+      Object.defineProperty(explodingBody, "model", {
+        enumerable: true,
+        get() {
+          throw new Error("getter exploded");
+        },
+      });
+      assert.equal(onRequest(explodingBody, makeCtx()), undefined);
+
+      const explodingCtx = {};
+      Object.defineProperty(explodingCtx, "options", {
+        enumerable: true,
+        get() {
+          throw new Error("ctx options exploded");
+        },
+      });
+      assert.equal(onRequest(valid, explodingCtx), undefined);
+    });
+  });
+});
