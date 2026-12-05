@@ -28,9 +28,20 @@
    - 整体使用 `try/catch` 兜底，遇到空/非对象/异常 payload 时原样放行（fail-open），绝不阻塞正常流量；
    - 纯标准 JS、零外部依赖、无 `main`/`exports`（纯 middleware-only，不启动 Bun plugin host），单次执行耗时微秒级，远低于 `moejs` 的 250ms 超时预算。
 
-## 本地安装
+## 安装方式
 
-拉取仓库后，在仓库根目录通过 `magpie plugin add` 安装插件目录（推荐，支持短名称配置 `options` 并自动提供 GUI 选项模板）：
+### 方式一：直接通过 GitHub 仓库导入（推荐）
+
+在 Magpie 界面 **Plugins** 中直接粘贴仓库链接 `https://github.com/jLKmDMQk/magpie-plugins`，或在终端执行：
+
+```bash
+magpie plugin add https://github.com/jLKmDMQk/magpie-plugins
+magpie plugin list
+```
+
+> 通过整个仓库导入时，使用 `magpie plugin options magpie-plugins '...'` 修改配置（支持 `{"glm54-nonthinking":{"match":[...],"effort":"minimal"}}` 或扁平简写 `{"match":"glm-5","effort":"minimal"}`）。
+
+### 方式二：本机拉取后单独安装本插件目录
 
 ```bash
 git clone https://github.com/jLKmDMQk/magpie-plugins.git
@@ -51,7 +62,7 @@ magpie plugin list
 | `match` | `string \| string[]` | `["glm-5.4"]` | 匹配 `body.model` 的关键词或模型列表（子串匹配，忽略大小写） |
 | `effort` | `string` | `"low"` | 命中后写入的最低推理强度（写入 `output_config.effort` 或 `reasoning_effort`） |
 
-覆盖默认 `match` 与 `effort` 示例：
+覆盖默认 `match` 与 `effort` 示例（以本地安装 `./plugins/glm54-nonthinking` 为例；若通过仓库导入请将插件名改为 `magpie-plugins`）：
 
 ```bash
 # 使用单个关键词 + 自定义 effort

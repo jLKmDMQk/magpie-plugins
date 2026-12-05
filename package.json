@@ -1,15 +1,38 @@
 {
-  "name": "magpie-plugins",
+  "name": "@jlkmdmqk/magpie-plugins",
   "version": "0.1.0",
-  "private": true,
   "description": "Collection of zero-dependency gateway middleware plugins for yetone/magpie.",
   "type": "module",
   "license": "MIT",
+  "files": [
+    "index.middleware.js",
+    "plugins",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-middleware",
+    "glm-5.4",
+    "claude-code",
+    "llm-gateway"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jLKmDMQk/magpie-plugins.git"
   },
   "scripts": {
-    "test": "node --test \"plugins/*/*.test.mjs\""
+    "test": "node --test \"*.test.mjs\" \"plugins/*/*.test.mjs\""
+  },
+  "magpie": {
+    "middleware": "./index.middleware.js",
+    "options": {
+      "glm54-nonthinking": {
+        "enabled": true,
+        "match": [
+          "glm-5.4"
+        ],
+        "effort": "low"
+      }
+    }
   }
 }
