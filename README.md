@@ -29,7 +29,7 @@ magpie-plugins/
 
 | 插件 | 类型 | 说明 | 文档 |
 | --- | --- | --- | --- |
-| `glm54-nonthinking` | Gateway Middleware (`onRequest`, `onProvider`) | 解决 Claude Desktop Code / Claude Code 调用 GLM-5.4 时，关闭思考类请求（标题生成、Auto mode 审查、探活等）被上游拒收报 400 的问题：同时兼容直连模型名与经 Magpie 别名/路由组映射后的上游 `glm-5.4`（如 `mythos-magpie-*`、`claude-sonnet-*`），保留原模型，就地移除 `thinking` 并将推理强度降为最低（默认 `low`） | [plugins/glm54-nonthinking/README.md](plugins/glm54-nonthinking/README.md) |
+| `glm54-nonthinking` | Gateway Middleware (`onRequest`, `onProvider`) | 解决 Claude Desktop Code / Claude Code 调用 GLM-5.4 时，关闭思考或省略 `thinking` 的辅助请求（标题生成、Auto mode 审查、探活等）被上游拒收报 400 的问题：同时兼容直连模型名与经 Magpie 别名/路由组映射后的上游 `glm-5.4`（如 `mythos-magpie-*`、`claude-sonnet-*`），保留原模型，就地开启思考并注入最低推理强度（默认 `thinking: { "type": "adaptive" }` + `output_config.effort: "low"`，或 OpenAI 的 `reasoning_effort: "low"`） | [plugins/glm54-nonthinking/README.md](plugins/glm54-nonthinking/README.md) |
 
 ## 快速开始（安装与验证 `glm54-nonthinking`）
 
@@ -45,11 +45,14 @@ magpie plugin add https://github.com/jLKmDMQk/magpie-plugins
 magpie plugin list
 ```
 
-自定义 `match` / `effort`（支持按插件名分段配置，也支持扁平简写）：
+自定义 `match` / `effort` / `thinking_type`（支持按插件名分段配置，也支持扁平简写）：
 
 ```bash
 # 按插件名配置（多插件推荐，也可设置 "enabled": false 单独关闭某个插件）
-magpie plugin options magpie-plugins '{"glm54-nonthinking":{"enabled":true,"match":["glm-5.4","glm-5.5"],"effort":"minimal"}}'
+magpie plugin options magpie-plugins '{"glm54-nonthinking":{"enabled":true,"match":["glm-5.4","glm-5.5"],"effort":"minimal","thinking_type":"adaptive"}}'
+
+# 若上游仅接受 thinking.type="enabled"（不接受 adaptive）
+magpie plugin options magpie-plugins '{"glm54-nonthinking":{"thinking_type":"enabled","budget_tokens":1024,"effort":"low"}}'
 
 # 或使用扁平简写
 magpie plugin options magpie-plugins '{"match":"glm-5","effort":"minimal"}'
@@ -112,7 +115,7 @@ curl -i http://127.0.0.1:3425/v1/messages \
   }'
 ```
 
-插件生效后，请求中的 `thinking` 字段会被移除并就地改写为 `output_config: { "effort": "low" }`，不再触发上游 HTTP 400。
+插件生效后，请求中的关闭思考标记会被就地改写为 `thinking: { "type": "adaptive" }` + `output_config: { "effort": "low" }`（同时清理不兼容思考模式的 `temperature`/`top_p`/`top_k`），防止 Magpie 在后续转发中补回 `thinking.disabled`，不再触发上游 HTTP 400。
 
 ## 运行全部测试
 

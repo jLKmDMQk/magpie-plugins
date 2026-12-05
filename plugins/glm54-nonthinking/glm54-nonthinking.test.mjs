@@ -28,10 +28,13 @@ describe("glm54-nonthinking middleware", () => {
   });
 
   describe("Anthropic Messages protocol rewrites", () => {
-    it("deletes thinking and sets output_config.effort to 'low' when thinking.type is 'disabled'", () => {
+    it("enables adaptive thinking and sets output_config.effort to 'low' when thinking.type is 'disabled'", () => {
       const input = {
         model: "glm-5.4",
         max_tokens: 1024,
+        temperature: 0,
+        top_p: 0.9,
+        top_k: 40,
         thinking: { type: "disabled" },
         messages: [{ role: "user", content: "Generate a short title" }],
       };
@@ -41,13 +44,47 @@ describe("glm54-nonthinking middleware", () => {
 
       assert.ok(result && typeof result === "object");
       assert.equal(result.model, "glm-5.4");
-      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.thinking, { type: "adaptive" });
       assert.deepEqual(result.output_config, { effort: "low" });
       assert.equal(result.max_tokens, 1024);
+      assert.equal("temperature" in result, false);
+      assert.equal("top_p" in result, false);
+      assert.equal("top_k" in result, false);
       assert.deepEqual(result.messages, input.messages);
       assert.equal("reasoning_effort" in result, false);
       // Original caller object is not mutated
       assert.deepEqual(input, snapshot);
+    });
+
+    it("enables adaptive thinking for Anthropic requests omitting thinking (title gen / probes)", () => {
+      const input = {
+        model: "glm-5.4",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "." }],
+      };
+
+      const result = onRequest(input, makeCtx({ protocol: "anthropic" }));
+
+      assert.ok(result);
+      assert.equal(result.model, "glm-5.4");
+      assert.deepEqual(result.thinking, { type: "adaptive" });
+      assert.deepEqual(result.output_config, { effort: "low" });
+      assert.equal(result.max_tokens, 1);
+    });
+
+    it("enables adaptive thinking when thinking.type is 'between_tools'", () => {
+      const input = {
+        model: "glm-5.4",
+        max_tokens: 512,
+        thinking: { type: "between_tools" },
+        messages: [{ role: "user", content: "Next step" }],
+      };
+
+      const result = onRequest(input, makeCtx({ protocol: "anthropic" }));
+
+      assert.ok(result);
+      assert.deepEqual(result.thinking, { type: "adaptive" });
+      assert.deepEqual(result.output_config, { effort: "low" });
     });
 
     it("matches model names containing glm-5.4 case-insensitively and preserves existing output_config keys", () => {
@@ -62,11 +99,14 @@ describe("glm54-nonthinking middleware", () => {
         messages: [{ role: "user", content: "Auto mode check" }],
       };
 
-      const result = onRequest(input, makeCtx({ protocol: "anthropic", model: input.model }));
+      const result = onRequest(
+        input,
+        makeCtx({ protocol: "anthropic", model: input.model }),
+      );
 
       assert.ok(result);
       assert.equal(result.model, "zhipu/GLM-5.4-Plus");
-      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.thinking, { type: "adaptive" });
       assert.deepEqual(result.output_config, {
         effort: "low",
         format: { type: "json_schema", schema: { type: "object" } },
@@ -77,6 +117,7 @@ describe("glm54-nonthinking middleware", () => {
       const input = {
         model: "glm-5.4",
         max_tokens: 256,
+        thinking: { type: "adaptive" },
         output_config: { effort: "none" },
         messages: [{ role: "user", content: "ping" }],
       };
@@ -85,8 +126,73 @@ describe("glm54-nonthinking middleware", () => {
 
       assert.ok(result);
       assert.equal(result.model, "glm-5.4");
+      assert.deepEqual(result.thinking, { type: "adaptive" });
       assert.deepEqual(result.output_config, { effort: "low" });
-      assert.equal("thinking" in result, false);
+    });
+
+    it("supports options.thinking_type='enabled' with budget_tokens and raises max_tokens past budget", () => {
+      const input = {
+        model: "glm-5.4",
+        max_tokens: 64,
+        temperature: 0.2,
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "Auto mode classifier" }],
+      };
+
+      const result = onRequest(
+        input,
+        makeCtx({
+          protocol: "anthropic",
+          options: {
+            thinking_type: "enabled",
+            budget_tokens: 1024,
+            effort: "low",
+          },
+        }),
+      );
+
+      assert.ok(result);
+      assert.deepEqual(result.thinking, {
+        type: "enabled",
+        budget_tokens: 1024,
+      });
+      assert.deepEqual(result.output_config, { effort: "low" });
+      assert.equal(result.max_tokens, 1088);
+      assert.equal("temperature" in result, false);
+    });
+
+    it("allows opting out of rewriting missing thinking via options.rewrite_missing_thinking=false", () => {
+      const omitted = {
+        model: "glm-5.4",
+        max_tokens: 256,
+        messages: [{ role: "user", content: "hi" }],
+      };
+      assert.equal(
+        onRequest(
+          omitted,
+          makeCtx({
+            protocol: "anthropic",
+            options: { rewrite_missing_thinking: false },
+          }),
+        ),
+        undefined,
+      );
+
+      // Explicit thinking.type === 'disabled' is still rewritten
+      const explicitDisabled = {
+        ...omitted,
+        thinking: { type: "disabled" },
+      };
+      const res = onRequest(
+        explicitDisabled,
+        makeCtx({
+          protocol: "anthropic",
+          options: { rewrite_missing_thinking: false },
+        }),
+      );
+      assert.ok(res);
+      assert.deepEqual(res.thinking, { type: "adaptive" });
+      assert.deepEqual(res.output_config, { effort: "low" });
     });
 
     it("falls back to Anthropic rewrite when ctx.protocol is omitted for thinking.type='disabled'", () => {
@@ -99,7 +205,7 @@ describe("glm54-nonthinking middleware", () => {
       const result = onRequest(input, {});
 
       assert.ok(result);
-      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.thinking, { type: "adaptive" });
       assert.deepEqual(result.output_config, { effort: "low" });
     });
   });
@@ -133,7 +239,11 @@ describe("glm54-nonthinking middleware", () => {
 
       const result = onRequest(
         input,
-        makeCtx({ protocol: "chat", path: "/v1/chat/completions", model: input.model }),
+        makeCtx({
+          protocol: "chat",
+          path: "/v1/chat/completions",
+          model: input.model,
+        }),
       );
 
       assert.ok(result);
@@ -230,7 +340,7 @@ describe("glm54-nonthinking middleware", () => {
 
       assert.ok(result);
       assert.equal(result.model, "zai/GLM-5.5-Preview");
-      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.thinking, { type: "adaptive" });
       assert.deepEqual(result.output_config, { effort: "minimal" });
     });
 
@@ -277,7 +387,7 @@ describe("glm54-nonthinking middleware", () => {
         makeCtx({ options: { match: "   ", effort: "  " } }),
       );
       assert.ok(result);
-      assert.equal("thinking" in result, false);
+      assert.deepEqual(result.thinking, { type: "adaptive" });
       assert.deepEqual(result.output_config, { effort: "low" });
 
       // Blank match must NOT accidentally match unrelated models
@@ -314,17 +424,7 @@ describe("glm54-nonthinking middleware", () => {
       assert.equal(result, undefined);
     });
 
-    it("passes through GLM-5.4 request without any disable-thinking field", () => {
-      const anthropicRes = onRequest(
-        {
-          model: "glm-5.4",
-          max_tokens: 1024,
-          messages: [{ role: "user", content: "Hello" }],
-        },
-        makeCtx({ protocol: "anthropic" }),
-      );
-      assert.equal(anthropicRes, undefined);
-
+    it("passes through OpenAI GLM-5.4 request without any disable-thinking field", () => {
       const chatRes = onRequest(
         {
           model: "glm-5.4",
@@ -334,11 +434,20 @@ describe("glm54-nonthinking middleware", () => {
         makeCtx({ protocol: "chat", path: "/v1/chat/completions" }),
       );
       assert.equal(chatRes, undefined);
+
+      const chatNoEffort = onRequest(
+        {
+          model: "glm-5.4",
+          messages: [{ role: "user", content: "Hello" }],
+        },
+        makeCtx({ protocol: "chat", path: "/v1/chat/completions" }),
+      );
+      assert.equal(chatNoEffort, undefined);
     });
   });
 
   describe("passthrough for non-GLM-5.4 models", () => {
-    it("passes through non-target models even with thinking disabled or reasoning_effort none", () => {
+    it("passes through non-target models even with thinking disabled, omitted, or reasoning_effort none", () => {
       const models = [
         "claude-sonnet-4-6",
         "claude-haiku-4-5",
@@ -355,6 +464,15 @@ describe("glm54-nonthinking middleware", () => {
           ),
           undefined,
           `Anthropic non-target model ${model} should pass through`,
+        );
+
+        assert.equal(
+          onRequest(
+            { model, max_tokens: 1, messages: [] },
+            makeCtx({ protocol: "anthropic", model }),
+          ),
+          undefined,
+          `Anthropic non-target omitted-thinking model ${model} should pass through`,
         );
 
         assert.equal(
@@ -386,9 +504,7 @@ describe("glm54-nonthinking middleware", () => {
         { model: "   ", thinking: { type: "disabled" } },
         { model: null, thinking: { type: "disabled" } },
         { model: 123, thinking: { type: "disabled" } },
-        { model: "glm-5.4", thinking: null },
         { model: "glm-5.4", thinking: "disabled" },
-        { model: "glm-5.4", output_config: "none" },
       ];
 
       for (const payload of payloads) {
@@ -397,13 +513,22 @@ describe("glm54-nonthinking middleware", () => {
           assert.equal(out, undefined);
         });
       }
+
+      // OpenAI context with non-object output_config also passes through
+      assert.equal(
+        onRequest(
+          { model: "glm-5.4", output_config: "none" },
+          makeCtx({ protocol: "chat", path: "/v1/chat/completions" }),
+        ),
+        undefined,
+      );
     });
 
     it("safely handles null/malformed ctx and throwing property getters", () => {
       const valid = { model: "glm-5.4", thinking: { type: "disabled" } };
       const resNullCtx = onRequest(valid, null);
       assert.ok(resNullCtx);
-      assert.equal("thinking" in resNullCtx, false);
+      assert.deepEqual(resNullCtx.thinking, { type: "adaptive" });
       assert.deepEqual(resNullCtx.output_config, { effort: "low" });
 
       const explodingBody = {};
@@ -427,8 +552,8 @@ describe("glm54-nonthinking middleware", () => {
   });
 
   describe("onProvider mapped/aliased upstream routing", () => {
-    it("rewrites Claude Desktop alias (mythos-magpie-*) when upstream ctx.provider.model is glm-5.4", () => {
-      const body = {
+    it("rewrites Claude Desktop alias (mythos-magpie-*) for both disabled and omitted thinking when upstream is glm-5.4", () => {
+      const disabledBody = {
         model: "mythos-magpie-9823662022",
         max_tokens: 1024,
         thinking: { type: "disabled" },
@@ -439,23 +564,33 @@ describe("glm54-nonthinking middleware", () => {
         model: "mythos-magpie-9823662022",
       });
 
-      // onRequest passes through because body.model is an alias
-      assert.equal(onRequest(body, ctx), undefined);
+      assert.equal(onRequest(disabledBody, ctx), undefined);
 
-      // onProvider matches upstream provider.model and rewrites in-place
-      const result = onProvider(body, {
+      const result1 = onProvider(disabledBody, {
         ...ctx,
-        provider: {
-          id: "zhipu",
-          name: "Zhipu",
-          model: "glm-5.4",
-        },
+        provider: { id: "zhipu", name: "Zhipu", model: "glm-5.4" },
       });
+      assert.ok(result1);
+      assert.equal(result1.model, "mythos-magpie-9823662022");
+      assert.deepEqual(result1.thinking, { type: "adaptive" });
+      assert.deepEqual(result1.output_config, { effort: "low" });
 
-      assert.ok(result);
-      assert.equal(result.model, "mythos-magpie-9823662022");
-      assert.equal("thinking" in result, false);
-      assert.deepEqual(result.output_config, { effort: "low" });
+      // Connection probe / title gen with omitted `thinking`
+      const omittedBody = {
+        model: "mythos-magpie-9823662022",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "." }],
+      };
+      assert.equal(onRequest(omittedBody, ctx), undefined);
+
+      const result2 = onProvider(omittedBody, {
+        ...ctx,
+        provider: { id: "zhipu", name: "Zhipu", model: "glm-5.4" },
+      });
+      assert.ok(result2);
+      assert.equal(result2.model, "mythos-magpie-9823662022");
+      assert.deepEqual(result2.thinking, { type: "adaptive" });
+      assert.deepEqual(result2.output_config, { effort: "low" });
     });
 
     it("rewrites mapped claude-sonnet-5 only on GLM-5.4 tries and leaves fallback Claude tries untouched", () => {
@@ -478,7 +613,7 @@ describe("glm54-nonthinking middleware", () => {
         provider: { id: "zai-a", name: "ZAI A", model: "GLM-5.4" },
       });
       assert.ok(try1);
-      assert.equal("thinking" in try1, false);
+      assert.deepEqual(try1.thinking, { type: "adaptive" });
       assert.deepEqual(try1.output_config, { effort: "low" });
 
       // Try 2: GLM-5.4 provider B (failover starts from un-rewritten body) -> also rewritten!
@@ -487,13 +622,17 @@ describe("glm54-nonthinking middleware", () => {
         provider: { id: "zai-b", name: "ZAI B", model: "glm-5.4-plus" },
       });
       assert.ok(try2);
-      assert.equal("thinking" in try2, false);
+      assert.deepEqual(try2.thinking, { type: "adaptive" });
       assert.deepEqual(try2.output_config, { effort: "low" });
 
       // Try 3: Fallback to Claude provider -> untouched (returns undefined)
       const try3 = onProvider(body, {
         ...ctx,
-        provider: { id: "anthropic", name: "Anthropic", model: "claude-sonnet-4-6" },
+        provider: {
+          id: "anthropic",
+          name: "Anthropic",
+          model: "claude-sonnet-4-6",
+        },
       });
       assert.equal(try3, undefined);
     });
@@ -564,7 +703,10 @@ describe("glm54-nonthinking middleware", () => {
       };
       assert.equal(onProvider(disabledBody, makeCtx()), undefined);
       assert.equal(onProvider(disabledBody, null), undefined);
-      assert.equal(onProvider(null, { ...makeCtx(), provider: { model: "glm-5.4" } }), undefined);
+      assert.equal(
+        onProvider(null, { ...makeCtx(), provider: { model: "glm-5.4" } }),
+        undefined,
+      );
     });
   });
 });

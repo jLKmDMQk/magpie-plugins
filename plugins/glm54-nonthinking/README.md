@@ -18,15 +18,16 @@
    - `onRequest`：当客户端请求体中的 `body.model` 直接命中目标模型时立即改写；
    - `onProvider`：当客户端发送的是别名或映射模型（例如 `mythos-magpie-9823662022`、`claude-sonnet-5` 或路由组名）时，待 Magpie 路由选定上游 provider 后，再根据 `ctx.provider.model`（及 `ctx.provider.id + "/" + ctx.provider.model`）按次匹配改写——只影响实际发往 GLM-5.4 的那次尝试，不影响同路由组中回退到 Claude 等其他模型的尝试。
 2. **识别“关闭思考”请求**（满足任一条件即命中）：
-   - Anthropic 协议：`body.thinking && body.thinking.type === "disabled"`
-   - OpenAI / 通用字段：`body.reasoning_effort === "none"` 或 `"off"`、`body.output_config?.effort === "none"`（以及 Responses API 的 `body.reasoning?.effort === "none"` / `"off"`）
+   - Anthropic 协议：`body.thinking.type === "disabled"` 或 `"between_tools"`，或**省略/`null` 的 `body.thinking`**（Claude Code 标题生成/探活请求常省略 `thinking`，Magpie 的 `thinkingOffUnlessAsked` 会在后续转发时自动补成 `disabled`；可通过 `options.rewrite_missing_thinking: false` 关闭此项）
+   - OpenAI / 通用字段：`body.reasoning_effort === "none"` 或 `"off"`、`body.output_config?.effort === "none"` / `"off"`（以及 Responses API 的 `body.reasoning?.effort === "none"` / `"off"`）
 3. **就地改写策略**（保留原 `body.model`，不改流到其他模型）：
-   - 删除 `body.thinking` 字段，避免上游因 `thinking.type: "disabled"` 直接返回 400；
-   - 按协议设置最低推理强度（默认 `"low"`，可通过 `options.effort` 覆盖）：
-     - **Anthropic Messages**（`ctx.protocol === "anthropic"`）：设置 `body.output_config = { ...body.output_config, effort }`；
-     - **OpenAI Chat / Responses**（`ctx.protocol === "chat"` 或 `"responses"`）：设置 `body.reasoning_effort = effort`。
+   - **Anthropic Messages**（`ctx.protocol === "anthropic"`）：
+     - 显式**开启思考**并注入最低推理强度（默认 `thinking: { "type": "adaptive" }` + `output_config: { ...body.output_config, effort: "low" }`），既避免 Magpie 后续的 `thinkingOffUnlessAsked` 补回 `thinking.disabled`，也确保转发或转 OpenAI 协议时 `parseAnthropic` 正确读取 `output_config.effort`；
+     - 若上游仅支持 `thinking.type: "enabled"`，可配置 `options.thinking_type: "enabled"`（默认 `budget_tokens: 1024`，并自动抬高过小的 `max_tokens`）；
+     - 同时移除与思考模式冲突的 `temperature`、`top_p`、`top_k` 采样字段。
+   - **OpenAI Chat / Responses**（`ctx.protocol === "chat"` 或 `"responses"`）：删除 `body.thinking` 并设置 `body.reasoning_effort = effort`（默认 `"low"`）。
 4. **安全与性能**：
-   - 正常思考请求（如 `thinking.type` 为 `"enabled"` / `"adaptive"` 或未传关闭字段）及非目标模型请求一律返回 `undefined`，Magpie 直接原样透传原始字节，无额外序列化开销；
+   - 正常思考请求（如 `thinking.type` 为 `"enabled"` / `"adaptive"` 且无关闭 effort，或 OpenAI 未传关闭字段）及非目标模型请求一律返回 `undefined`，Magpie 直接原样透传原始字节，无额外序列化开销；
    - 整体使用 `try/catch` 兜底，遇到空/非对象/异常 payload 时原样放行（fail-open），绝不阻塞正常流量；
    - 纯标准 JS、零外部依赖、无 `main`/`exports`（纯 middleware-only，不启动 Bun plugin host），单次执行耗时微秒级，远低于 `moejs` 的 250ms 超时预算。
 
@@ -41,7 +42,7 @@ magpie plugin add https://github.com/jLKmDMQk/magpie-plugins
 magpie plugin list
 ```
 
-> 通过整个仓库导入时，使用 `magpie plugin options magpie-plugins '...'` 修改配置（支持 `{"glm54-nonthinking":{"match":[...],"effort":"minimal"}}` 或扁平简写 `{"match":"glm-5","effort":"minimal"}`）。
+> 通过整个仓库导入时，使用 `magpie plugin options magpie-plugins '...'` 修改配置（支持 `{"glm54-nonthinking":{"match":[...],"effort":"minimal","thinking_type":"adaptive"}}` 或扁平简写 `{"match":"glm-5","effort":"minimal"}`）。
 
 ### 方式二：本机拉取后单独安装本插件目录
 
@@ -61,8 +62,11 @@ magpie plugin list
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `match` | `string \| string[]` | `["glm-5.4"]` | 匹配 `body.model` 的关键词或模型列表（子串匹配，忽略大小写） |
+| `match` | `string \| string[]` | `["glm-5.4"]` | 匹配 `body.model` 或 `ctx.provider.model` 的关键词/模型列表（子串匹配，忽略大小写） |
 | `effort` | `string` | `"low"` | 命中后写入的最低推理强度（写入 `output_config.effort` 或 `reasoning_effort`） |
+| `thinking_type` | `"adaptive" \| "enabled"` | `"adaptive"` | Anthropic 协议开启思考时注入的 `thinking.type` |
+| `budget_tokens` | `number` | `1024` | 仅当 `thinking_type === "enabled"` 时生效的思考预算 |
+| `rewrite_missing_thinking` | `boolean` | `true` | 是否同时拦截省略 `body.thinking` 的 Anthropic 请求（标题生成/探活） |
 
 覆盖默认 `match` 与 `effort` 示例（以本地安装 `./plugins/glm54-nonthinking` 为例；若通过仓库导入请将插件名改为 `magpie-plugins`）：
 
@@ -70,8 +74,8 @@ magpie plugin list
 # 使用单个关键词 + 自定义 effort
 magpie plugin options glm54-nonthinking '{"match":"glm-5","effort":"minimal"}'
 
-# 使用模型/关键词列表 + 自定义 effort
-magpie plugin options glm54-nonthinking '{"match":["glm-5.4","glm-5.5","zhipu/glm54"],"effort":"low"}'
+# 若上游仅支持 thinking.type="enabled"（不支持 adaptive）
+magpie plugin options glm54-nonthinking '{"match":["glm-5.4","glm-5.5"],"effort":"low","thinking_type":"enabled","budget_tokens":1024}'
 
 # 查看当前配置
 magpie plugin options glm54-nonthinking
@@ -114,8 +118,8 @@ curl -i http://127.0.0.1:3425/v1/messages \
 
 预期结果：
 - 启用本插件前，上游不支持关闭思考时会返回 `HTTP 400`；
-- 启用本插件后，`thinking` 字段被移除并改写为 `output_config: { "effort": "low" }`，网关正常返回 `HTTP 200` 及模型回复；
-- 可在 Magpie 的 **Plugins** 页面或 `magpie plugin list` 中确认 `glm54-nonthinking` 已加载 `onRequest` hook 且无报错。
+- 启用本插件后，请求被改写为 `thinking: { "type": "adaptive" }` + `output_config: { "effort": "low" }`，网关正常返回 `HTTP 200` 及模型回复；
+- 可在 Magpie 的 **Plugins** 页面或 `magpie plugin list` 中确认已加载 `onRequest, onProvider` 且无报错。
 
 ## 运行测试
 
