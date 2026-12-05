@@ -1,0 +1,15 @@
+{
+  "name": "magpie-plugins",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Collection of zero-dependency gateway middleware plugins for yetone/magpie.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jLKmDMQk/magpie-plugins.git"
+  },
+  "scripts": {
+    "test": "node --test \"plugins/*/*.test.mjs\""
+  }
+}

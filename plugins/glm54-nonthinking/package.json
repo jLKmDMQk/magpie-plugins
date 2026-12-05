@@ -1,0 +1,35 @@
+{
+  "name": "glm54-nonthinking",
+  "version": "0.1.0",
+  "description": "Magpie gateway middleware that rewrites non-thinking requests for GLM-5.4 in-place to avoid HTTP 400 errors from upstreams that forbid disabling thinking.",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "glm54-nonthinking.middleware.js",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-middleware",
+    "glm-5.4",
+    "claude-code",
+    "llm-gateway"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jLKmDMQk/magpie-plugins.git",
+    "directory": "plugins/glm54-nonthinking"
+  },
+  "scripts": {
+    "test": "node --test ./glm54-nonthinking.test.mjs"
+  },
+  "magpie": {
+    "middleware": "./glm54-nonthinking.middleware.js",
+    "options": {
+      "match": [
+        "glm-5.4"
+      ],
+      "effort": "low"
+    }
+  }
+}
