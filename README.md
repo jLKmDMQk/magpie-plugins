@@ -1,5 +1,7 @@
 # magpie-plugins
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 面向 [yetone/magpie](https://github.com/yetone/magpie) 的轻量级、零依赖多插件仓库，主要存放运行在 Magpie 内置 Go JS 引擎（`moejs`）中的网关中间件插件。
 
 支持两种安装方式：
@@ -138,4 +140,4 @@ npm test
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE License (`MITNC-1.0`)](LICENSE)（SPDX: `LicenseRef-MITNC-1.0`，模板来源：[the-shop/mitnc](https://github.com/the-shop/mitnc)）

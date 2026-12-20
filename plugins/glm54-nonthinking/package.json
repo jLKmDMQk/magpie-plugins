@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "description": "Magpie gateway middleware that rewrites non-thinking requests for GLM-5.4 in-place to avoid HTTP 400 errors from upstreams that forbid disabling thinking.",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "files": [
     "glm54-nonthinking.middleware.js",
     "README.md"
